@@ -5,6 +5,8 @@ offline-first, com sincronização e georreferenciamento. Ver a especificação
 técnica completa em [`docs/FieldSync_Especificacao_Tecnica.md`](docs/FieldSync_Especificacao_Tecnica.md).
 Para uma descrição de cada pasta e cada arquivo do projeto, ver
 [`docs/FieldSync_Detalhamento_Estrutura_Projeto.md`](docs/FieldSync_Detalhamento_Estrutura_Projeto.md).
+Para o passo a passo de migrar de desenvolvimento para produção (servidor,
+TLS, CI/CD e app Mobile), ver [`docs/FieldSync_Guia_Producao.md`](docs/FieldSync_Guia_Producao.md).
 
 ## Como usar este guia
 
@@ -67,13 +69,13 @@ gerencia (edita/desativa/exclui/vê sessões de) usuários **estritamente
 abaixo** dele na hierarquia, nunca do mesmo nível ou acima, nem a si mesmo
 (regra aplicada pelo Backend, não só pela interface):
 
-| Perfil            | Pesquisas                                    | Analytics/Conflitos        | Usuários                             | Sessões (aba "Sessões")             | Coleta (Mobile)                                      |
-| ----------------- | -------------------------------------------- | -------------------------- | ------------------------------------ | ----------------------------------- | ---------------------------------------------------- |
-| **ADMINISTRADOR** | Cria, edita, publica, arquiva, duplica       | Vê tudo, resolve conflitos | Cria, edita, desativa, **exclui**    | Vê e revoga as de todo mundo abaixo | — (perfil de gestão, não coleta)                     |
-| **GESTOR**        | Cria, edita, publica, arquiva, duplica       | Vê tudo, resolve conflitos | Edita/desativa (não cria nem exclui) | Vê e revoga as de todo mundo abaixo | —                                                    |
-| **SUPERVISOR**    | Só visualiza (lista/detalhe)                 | Sem acesso                 | Edita/desativa (não cria nem exclui) | Vê e revoga as de todo mundo abaixo | —                                                    |
-| **PESQUISADOR**   | Só visualiza as `PUBLISHED` atribuídas a ele | Sem acesso                 | Sem acesso                           | Só a própria                        | Coleta e sincroniza só as pesquisas atribuídas a ele |
-| **VISUALIZADOR**  | Só visualiza as `PUBLISHED` atribuídas a ele | Sem acesso                 | Sem acesso                           | Só a própria                        | Mesmo acesso de leitura do PESQUISADOR, sem coletar  |
+| Perfil            | Pesquisas                                                                                 | Analytics/Conflitos        | Usuários                             | Sessões (aba "Sessões")             | Coleta (Mobile)                                         |
+| ----------------- | ----------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------ | ----------------------------------- | ------------------------------------------------------- |
+| **ADMINISTRADOR** | Cria, edita, publica, arquiva, duplica                                                    | Vê tudo, resolve conflitos | Cria, edita, desativa, **exclui**    | Vê e revoga as de todo mundo abaixo | — (perfil de gestão, não coleta)                        |
+| **GESTOR**        | Cria, edita, publica, arquiva, duplica                                                    | Vê tudo, resolve conflitos | Edita/desativa (não cria nem exclui) | Vê e revoga as de todo mundo abaixo | —                                                       |
+| **SUPERVISOR**    | Só visualiza (lista/detalhe)                                                              | Sem acesso                 | Edita/desativa (não cria nem exclui) | Vê e revoga as de todo mundo abaixo | —                                                       |
+| **PESQUISADOR**   | Só visualiza as `PUBLISHED` da organização (todas, sem atribuição manual por pesquisador) | Sem acesso                 | Sem acesso                           | Só a própria                        | Coleta e sincroniza qualquer `PUBLISHED` da organização |
+| **VISUALIZADOR**  | Só visualiza as `PUBLISHED` da organização (todas, sem atribuição manual por pesquisador) | Sem acesso                 | Sem acesso                           | Só a própria                        | Mesmo acesso de leitura do PESQUISADOR, sem coletar     |
 
 Notas:
 
@@ -121,10 +123,12 @@ Abra o `.env` num editor de texto e revise cada bloco:
 | Autenticação   | `JWT_SECRET`                     | troque por qualquer string aleatória de 32+ caracteres (ex: gere uma com `openssl rand -hex 32`)                                                                    |
 | URLs públicas  | `API_URL`, `NEXT_PUBLIC_API_URL` | deixe `http://localhost/api` **por enquanto** — só precisa virar o IP da rede/Tailscale quando for testar no celular (passo 1.8)                                    |
 | BFF            | `BACKEND_INTERNAL_URL`           | não mexer — é usado só entre os containers Docker                                                                                                                   |
-| Mobile         | `EXPO_PUBLIC_API_URL`            | usado pelo serviço `mobile` do Docker Compose (passo 1.8); fora do Docker, o app lê do `apps/mobile/.env` separado                                                  |
+| Mobile         | `EXPO_PUBLIC_API_URL`            | usado pelo serviço `mobile` do Docker Compose (passo 1.8) — com o serviço `tailscale` ativo é só fallback (o IP é resolvido sozinho); fora do Docker, o app lê do `apps/mobile/.env` separado |
 | Mobile         | `MOBILE_LAN_IP`                  | IP Tailscale/LAN do computador (mesmo host de `API_URL`, sem porta) — usado pelo serviço `mobile` para o Metro bundler anunciar um endereço alcançável pelo celular |
 | Mobile         | `EXPO_DEV_SERVER_URL`            | URL `exp://<MOBILE_LAN_IP>:8081` exibida como QR code na aba **Sessões** do Web, para parear um celular pela primeira vez                                           |
 | Segurança      | `CORS_ORIGIN`                    | deixe `http://localhost:3000`                                                                                                                                       |
+| Segurança      | `COOKIE_SECURE`                  | deixe vazio — automático (cookie `Secure` só quando a requisição chega por HTTPS)                                                                                    |
+| Segurança      | `REFRESH_REUSE_GRACE_SECONDS`    | deixe vazio — padrão de 120s de tolerância para o app reenviar um refresh token cuja resposta se perdeu na rede                                                     |
 | Administrador  | `ADMIN_PASSWORD`, `ADMIN_EMAIL`  | deixe em branco — só são usados quando `NODE_ENV=production` (Modos 2 e 3); em desenvolvimento o seed cria as credenciais fixas da tabela abaixo                    |
 
 > Nunca reutilize os valores deste `.env` local em produção — nos Modos 2 e 3
@@ -133,8 +137,15 @@ Abra o `.env` num editor de texto e revise cada bloco:
 ### 1.3 Subir o ambiente com Docker Compose
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build -V
 ```
+
+`--build -V` garante que, depois de mudar algum `package.json`, os
+containers usem as dependências novas (sem `-V` o `node_modules` antigo
+sobrevive num volume anônimo). Na primeira subida o backend já aplica as
+migrations e, com o banco vazio, roda o seed sozinho (ver
+`apps/backend/scripts/dev-start.sh`) — leva um ou dois minutos até ficar
+`healthy`.
 
 Isso baixa e inicia 6 containers: `postgres` (banco com PostGIS), `backend`,
 `web`, `nginx` (proxy reverso, é por onde `http://localhost` responde),
@@ -155,14 +166,19 @@ seção "Solução de problemas comuns" no fim deste documento.
 
 ### 1.4 Rodar as migrations do banco
 
-Cria todas as tabelas (Organization, User, Survey, Response, etc.) descritas
-em `apps/backend/prisma/schema.prisma`:
+**Automático**: o backend aplica as migrations pendentes a cada subida
+(dev e produção). O comando abaixo só é necessário para rodar manualmente
+— é idempotente. Cria todas as tabelas (Organization, User, Survey,
+Response, etc.) descritas em `apps/backend/prisma/schema.prisma`:
 
 ```bash
 docker compose exec backend npx prisma migrate deploy
 ```
 
 ### 1.5 Popular dados de teste (opcional, mas recomendado)
+
+Em desenvolvimento isto também é **automático** quando o banco não tem
+nenhum usuário (primeira subida, ou depois de `down -v`). Para rodar à mão:
 
 ```bash
 docker compose exec backend npx prisma db seed
@@ -216,10 +232,19 @@ celular Android precisa conseguir "enxergar" o IP do computador na rede.
 
 **No Linux, não é preciso iniciar o app separadamente** — o passo 1.3 já
 sobe o dev server do Expo dentro do container `mobile` junto com o resto do
-Docker Compose. Basta preencher `MOBILE_LAN_IP` e `EXPO_DEV_SERVER_URL` no
-`.env` com o IP Wi-Fi/Tailscale do computador (descoberto na Opção A ou B
-abaixo) e, se já tinha subido o ambiente antes de preencher essas variáveis,
-reiniciar o serviço:
+Docker Compose.
+
+- **Com o serviço `tailscale` ativo (Opção B):** o IP é resolvido sozinho a
+  cada subida (`apps/mobile/docker-entrypoint.sh` espera até 60s o
+  Tailscale autenticar) e usado no Metro, no `EXPO_PUBLIC_API_URL` e no QR
+  code da aba Sessões. Os valores de `MOBILE_LAN_IP`/`EXPO_PUBLIC_API_URL`/
+  `EXPO_DEV_SERVER_URL` no `.env` viram só fallback. Confira o IP usado com
+  `docker logs fieldsync_mobile | head -3`.
+- **Na mesma Wi-Fi (Opção A):** preencha `MOBILE_LAN_IP`,
+  `EXPO_PUBLIC_API_URL` e `EXPO_DEV_SERVER_URL` no `.env` com o IP Wi-Fi do
+  computador.
+
+Se já tinha subido o ambiente antes de ajustar o `.env`, reinicie o serviço:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mobile
@@ -227,7 +252,10 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mobile
 
 Depois, abra a aba **Sessões** no Web (`http://localhost:3000/sessions`) e
 escaneie o QR code exibido lá com o app **Expo Go** no celular — mais rápido
-do que copiar a URL manualmente na primeira sincronização.
+do que copiar a URL manualmente na primeira sincronização. Sempre abra pelo
+QR atual, não pelo "Recently opened" do Expo Go (que guarda o endereço
+antigo). No app, o rodapé da tela de login mostra "Servidor: …" — é o
+endereço da API que o bundle está usando.
 
 > `network_mode: host` (necessário para o Metro bundler ficar acessível no
 > IP real da máquina) só funciona de forma confiável no **Linux**. Em
@@ -284,6 +312,14 @@ demais containers — não precisa instalar nada direto no sistema operacional:
    ```bash
    docker compose exec tailscale tailscale ip
    ```
+
+> 📘 A identidade do nó fica em `infra/tailscale/state/` (fora do Git e
+> fora dos volumes do Docker). Enquanto essa pasta existir, o IP `100.x`
+> **não muda** — nem com `down -v`, `docker system prune --volumes` ou
+> reinstalação do Docker. Se ela for apagada, o Tailscale registra um nó
+> novo com IP novo (e às vezes nome `fieldsync-1`): remova o nó antigo em
+> <https://login.tailscale.com/admin/machines>. A chave `TS_AUTHKEY`
+> precisa ser *reusable* e não expirada para esse novo registro funcionar.
 
 Em **macOS/Windows** (onde `network_mode: host` não funciona do mesmo jeito
 — mesma limitação do serviço `mobile`), instale o Tailscale direto no
@@ -365,6 +401,16 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml down     # para o
 docker compose -f docker-compose.yml -f docker-compose.dev.yml down -v  # para os containers E apaga os dados (Postgres)
 ```
 
+> ⚠️ `down -v` (ou `docker system prune --volumes`, ou reinstalar o Docker)
+> **apaga o banco**. Coletas que ainda estão pendentes nos celulares
+> apontam para pesquisas que deixam de existir e falham na sincronização
+> (`SURVEY_VERSION_NOT_FOUND`) — sincronize todos os aparelhos antes. O
+> estado do Tailscale **não** é apagado: fica em `infra/tailscale/state/`,
+> fora dos volumes, justamente para o IP do servidor não mudar. Para mover o
+> projeto de pasta, use `mv` dentro do WSL/Linux — copiar pelo Explorer do
+> Windows quebra links simbólicos de `node_modules/.bin` e permissões de
+> execução.
+
 Se isso já aconteceu com você (algum container "esquecido" de pé), pare-o
 manualmente ou rode com `--remove-orphans`:
 
@@ -400,13 +446,16 @@ mas ajuste em vez disso para produção:
 - `ADMIN_EMAIL` (opcional) — e-mail do Administrador; se não definir, usa
   `admin@fieldsync.local`
 - `CORS_ORIGIN` — deixe `http://localhost:3000` (ainda é local)
+- `COOKIE_SECURE` — deixe vazio: servindo em HTTP (inclusive pelo IP do
+  Tailscale), os cookies de sessão do Web funcionam normalmente
 
 ### 2.2 Buildar e subir
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml build
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-docker compose exec backend npx prisma migrate deploy
+# migrations: aplicadas sozinhas pelo backend ao subir (o `migrate deploy`
+# manual continua válido e idempotente)
 docker compose exec backend npx prisma db seed   # cria só o Administrador
 ```
 
@@ -416,7 +465,8 @@ docker compose exec backend npx prisma db seed   # cria só o Administrador
 curl http://localhost/api/v1/health   # deve responder {"status":"ok"}
 ```
 
-Faça login em `http://localhost:3000` com o e-mail/senha do Administrador
+Faça login em `http://localhost` (o Web passa pelo Nginx — a porta 3000 só
+é publicada em desenvolvimento) com o e-mail/senha do Administrador
 definidos acima — nenhuma outra conta existe. `http://localhost/api/docs`
 (Swagger) não fica mais disponível neste modo (só em desenvolvimento).
 
@@ -469,6 +519,7 @@ diferencia um `.env` de produção de um `.env.example` copiado sem revisar:
 | `API_URL` / `NEXT_PUBLIC_API_URL` | domínio público (`https://...`) ou IP Tailscale do servidor                                                                                                         | Web/Mobile não conseguem falar com o Backend                                                                                                                                                                   |
 | `CORS_ORIGIN`                     | URL pública real do Web, nunca `*` nem em branco                                                                                                                    | Backend recusa (CORS) chamadas do Web em produção, ou fica aberto demais se deixado `*`                                                                                                                        |
 | `TS_AUTHKEY`                      | chave do Tailscale, se o servidor usa a VPN (ver serviço `tailscale`)                                                                                               | container `tailscale` sobe mas não entra na tailnet                                                                                                                                                            |
+| `COOKIE_SECURE`                   | vazio (automático pelo `X-Forwarded-Proto` do Nginx); `true` se o HTTPS termina antes do Nginx (Cloudflare, balanceador)                                          | `true` servindo em HTTP: o navegador descarta o cookie e o login no Web não "pega" |
 
 > ⚠️ O container `mobile` (Metro bundler do Expo) existe **só** em
 > `docker-compose.dev.yml` e não deveria subir aqui — não é bug se ele não
@@ -487,7 +538,8 @@ imagem inexistente:
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml build
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-docker compose exec backend npx prisma migrate deploy
+# migrations: aplicadas sozinhas pelo backend ao subir (o `migrate deploy`
+# manual continua válido e idempotente)
 docker compose exec backend npx prisma db seed   # cria só o Administrador
 curl http://localhost/api/v1/health   # deve responder {"status":"ok"}
 ```
@@ -560,7 +612,7 @@ fieldsync/
 │   ├── postgres/  ← extensões e scripts de init
 │   └── scripts/   ← backup.sh (backup e restauração)
 ├── .github/workflows/  ← CI (lint, testes) e deploy (inativo sem VPS)
-└── docs/          ← especificação técnica
+└── docs/          ← especificação técnica e guia de produção
 ```
 
 Essa é só a visão geral — a descrição pasta a pasta e **arquivo a arquivo**
@@ -590,6 +642,11 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml down
 | `docker compose ps` mostra algum serviço reiniciando sem parar                          | variável faltando/errada no `.env`                                                                                                                                                                                                                     | `docker compose logs -f <serviço>` para ver o erro exato; confira o `.env` contra a tabela do passo 1.2                                                                                                                                                |
 | Erro "port is already allocated"                                                        | outra aplicação já usa a porta 80/3000/3001/5432/9000                                                                                                                                                                                                  | pare a outra aplicação, ou edite a porta do lado esquerdo em `docker-compose.dev.yml` (ex: `'8080:80'`)                                                                                                                                                |
 | `curl http://localhost/api/v1/health` não responde                                      | Backend ainda subindo, ou Nginx não rodando                                                                                                                                                                                                            | espere alguns segundos e repita; confira `docker compose ps`                                                                                                                                                                                           |
+| App Mobile mostra "servidor demorou demais" ao logar                                     | IP do servidor mudou (Tailscale) e o app aponta para o antigo — confira a linha "Servidor:" no rodapé da tela de login | `docker logs fieldsync_mobile \| head -3` mostra o IP resolvido; abra o app pelo QR novo, não pelo "Recently opened" do Expo Go |
+| Container `mobile` não sobe: `no such file or directory` / `$'\r': command not found`  | `docker-entrypoint.sh` ganhou finais de linha CRLF (pasta copiada/editada pelo Windows) | `.gitattributes` força LF em novos checkouts; no arquivo atual: `sed -i 's/\r$//' apps/mobile/docker-entrypoint.sh` |
+| `node_modules/.bin/...: Permission denied` ao rodar testes fora do Docker              | pasta do projeto copiada de um jeito que perde links simbólicos (ex: Explorer do Windows) | apague `node_modules` da app e rode `npm ci` de novo; para mover o projeto use `mv` dentro do WSL/Linux |
+| `web` não sobe: "dependency failed to start: container fieldsync_backend is unhealthy"  | backend demorou mais que o `start_period` (180s) no primeiro boot (generate + migrations + seed + compilação) | `docker compose logs backend` para ver onde parou; depois `up -d` de novo |
+| App Mobile mostra "Muitas tentativas em pouco tempo"                                    | rate limit de login (5/min por IP) ou de refresh (10/min) atingido | aguarde um minuto — o limite é por aparelho (IP real), não da equipe inteira |
 | App Mobile mostra erro de rede ao tentar logar                                          | `EXPO_PUBLIC_API_URL` errado, ou celular em rede diferente do computador                                                                                                                                                                               | revise o passo 1.8; teste primeiro `curl http://<IP>/api/v1/health` de outro dispositivo na mesma rede                                                                                                                                                 |
 | `prisma migrate deploy` falha com erro de extensão (postgis/uuid-ossp)                  | banco subiu antes do `infra/postgres/init.sql` rodar, ou volume antigo sem as extensões                                                                                                                                                                | `docker compose -f docker-compose.yml -f docker-compose.dev.yml down -v` (apaga os dados) e repita os passos 1.3-1.4                                                                                                                                   |
 | Alterei o `.env` mas o container continua com o valor antigo                            | Docker cacheia as variáveis no momento em que o container sobe                                                                                                                                                                                         | `docker compose up -d --force-recreate <serviço>`                                                                                                                                                                                                      |

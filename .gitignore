@@ -2,6 +2,8 @@
 .env
 infra/nginx/certs/*
 !infra/nginx/certs/.gitkeep
+# Estado do Tailscale (chaves do nó — ver serviço `tailscale`)
+infra/tailscale/state/
 
 # ── Node ─────────────────────────────────────────────────────
 node_modules/
@@ -36,3 +38,8 @@ Thumbs.db
 # ── Backups locais (nunca commitar dumps) ───────────────────
 infra/scripts/backups/
 *.dump
+
+# ── Assistentes de IA (Claude Code) ──────────────────
+.claude/
+CLAUDE.md
+AGENTS.md

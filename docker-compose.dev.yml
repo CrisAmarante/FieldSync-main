@@ -1,20 +1,17 @@
-# Uso: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# Uso: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build -V
+#
+# -V (--renew-anon-volumes): os volumes anônimos /app/node_modules abaixo
+# sobrevivem a `up --build` e mascaram as dependências novas da imagem —
+# depois de mudar um package.json o container seguia com o node_modules
+# antigo. Com -V eles são recriados a partir da imagem (rápido, sem rede).
 
 services:
   backend:
     build:
       target: builder
-    # O Prisma Client fica no volume anônimo /app/node_modules, gerado a
-    # partir do schema.prisma que existia quando a IMAGEM foi construída.
-    # Sempre que o container é recriado (down/up, up --build) esse volume
-    # volta a ser inicializado com aquele client "congelado" — se novas
-    # migrations/campos foram adicionados desde então (bind mount do
-    # schema.prisma já reflete a mudança, mas o client gerado não), qualquer
-    # query nesses campos falha com P2022 ("column does not exist"), mesmo
-    # com o banco em dia. `prisma generate` é idempotente e rápido — rodar
-    # antes de subir evita depender de alguém lembrar de rodá-lo manualmente
-    # após recriar o container.
-    command: sh -c "npx prisma generate && npm run start:dev" # hot reload
+    # prisma generate + migrate deploy + seed (só com banco vazio) antes do
+    # hot reload — ver apps/backend/scripts/dev-start.sh.
+    command: sh scripts/dev-start.sh
     volumes:
       - ./apps/backend:/app
       - /app/node_modules
@@ -66,6 +63,10 @@ services:
     container_name: fieldsync_mobile
     restart: unless-stopped
     network_mode: host
+    # Só garante a ordem de subida — o entrypoint ainda espera o tailscaled
+    # terminar de autenticar antes de ler o IP (ver docker-entrypoint.sh).
+    depends_on:
+      - tailscale
     environment:
       # Valores de fallback, usados só se a resolução automática do IP do
       # Tailscale (docker-entrypoint.sh, via o socket do tailscaled

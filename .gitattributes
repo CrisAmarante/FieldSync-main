@@ -1,0 +1,5 @@
+# Finais de linha LF no repositório e no checkout, inclusive no Windows.
+# Scripts shell com CRLF quebram dentro dos containers Linux (`docker-entrypoint.sh`
+# falha com "no such file or directory" / "$'\r': command not found").
+* text=auto eol=lf
+*.sh text eol=lf
